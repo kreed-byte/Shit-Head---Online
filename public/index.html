@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Shithead Mobile</title>
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, system-ui, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: #1b4332; color: #fff; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    
+    /* Lobby Screen */
+    #lobby { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 12px; padding: 20px; }
+    input, button { padding: 12px 18px; font-size: 16px; border-radius: 8px; border: none; }
+    button { background: #52b788; color: #081c15; font-weight: bold; cursor: pointer; }
+    button:active { transform: scale(0.98); }
+
+    /* Game Board Layout */
+    #game { display: none; flex-direction: column; justify-content: space-between; height: 100%; padding: 12px; }
+    .header { display: flex; justify-content: space-between; align-items: center; font-size: 14px; background: rgba(0,0,0,0.3); padding: 8px 12px; border-radius: 6px; }
+    .center-table { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1; gap: 8px; }
+    .pile-container { display: flex; gap: 16px; align-items: center; }
+    
+    /* Card Styles */
+    .card { width: 60px; height: 86px; background: white; color: #111; border-radius: 6px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-weight: bold; font-size: 18px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); user-select: none; cursor: pointer; }
+    .card.red { color: #d90429; }
+    .card.selected { border: 3px solid #ffb703; transform: translateY(-8px); }
+    .card.face-down { background: #2d6a4f; border: 2px solid #74c69d; color: transparent; }
+
+    /* Player Cards Section */
+    .player-area { display: flex; flex-direction: column; gap: 8px; background: rgba(0,0,0,0.2); padding: 8px; border-radius: 8px; }
+    .card-row { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+    .controls { display: flex; gap: 8px; justify-content: center; margin-top: 4px; }
+  </style>
+</head>
+<body>
+
+  <div id="lobby">
+    <h2>Shithead Online</h2>
+    <input type="text" id="playerName" placeholder="Your Name" />
+    <input type="text" id="roomId" placeholder="Room ID (e.g. game123)" />
+    <button onclick="join()">Join Room</button>
+  </div>
+
+  <div id="game">
+    <div class="header">
+      <span id="turnIndicator">Turn: Waiting...</span>
+      <span id="deckInfo">Deck: 0</span>
+      <button id="startBtn" onclick="startGame()">Start</button>
+    </div>
+
+    <div class="center-table">
+      <div id="statusMsg" style="font-size: 13px; color: #d8f3dc; min-height: 18px;"></div>
+      <div class="pile-container">
+        <div id="drawDeck" class="card face-down"></div>
+        <div id="topPile" class="card">Empty</div>
+      </div>
+      <button onclick="pickUp()">Pick Up Pile</button>
+    </div>
+
+    <div class="player-area">
+      <small>Face-Up / Table Cards:</small>
+      <div id="tableCards" class="card-row"></div>
+      <small>Your Hand:</small>
+      <div id="handCards" class="card-row"></div>
+      <div class="controls">
+        <button onclick="playSelected()">Play Selected</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const socket = io();
+    let myHand = [];
+    let myFaceDown = [];
+    let selectedCards = [];
+    let activeSource = 'hand';
+    const cardLabels = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
+
+    function getLabel(val) { return cardLabels[val] || val; }
+
+    function join() {
+      const name = document.getElementById('playerName').value.trim();
+      const room = document.getElementById('roomId').value.trim();
+      if (!name || !room) return alert('Enter name and room ID');
+      socket.emit('joinRoom', { roomId: room, playerName: name });
+      document.getElementById('lobby').style.display = 'none';
+      document.getElementById('game').style.display = 'flex';
+    }
+
+    function startGame() {
+      socket.emit('startGame');
+    }
+
+    socket.on('privateCards', (data) => {
+      myHand = data.hand;
+      myFaceDown = data.faceDown;
+      renderHand();
+    });
+
+    socket.on('boardUpdate', (state) => {
+      document.getElementById('turnIndicator').innerText = `Turn: ${state.currentTurn || 'Waiting'}`;
+      document.getElementById('deckInfo').innerText = `Deck: ${state.deckCount}`;
+      document.getElementById('statusMsg').innerText = state.statusMessage || '';
+
+      const topCard = state.pile.length > 0 ? state.pile[state.pile.length - 1] : null;
+      const pileEl = document.getElementById('topPile');
+      if (topCard) {
+        pileEl.className = `card ${['♥','♦'].includes(topCard.suit) ? 'red' : ''}`;
+        pileEl.innerHTML = `<div>${getLabel(topCard.value)}</div><div>${topCard.suit}</div>`;
+      } else {
+        pileEl.className = 'card';
+        pileEl.innerHTML = 'Empty';
+      }
+
+      // Render Table / Face-up cards for this player
+      const me = state.players.find(p => p.id === socket.id);
+      if (me) renderTableCards(me.faceUp, me.faceDownCount);
+    });
+
+    socket.on('errorMessage', (msg) => alert(msg));
+
+    function renderHand() {
+      const row = document.getElementById('handCards');
+      row.innerHTML = '';
+      myHand.forEach(card => {
+        const el = document.createElement('div');
+        el.className = `card ${['♥','♦'].includes(card.suit) ? 'red' : ''} ${selectedCards.includes(card.id) ? 'selected' : ''}`;
+        el.innerHTML = `<div>${getLabel(card.value)}</div><div>${card.suit}</div>`;
+        el.onclick = () => toggleSelect(card.id, 'hand');
+        row.appendChild(el);
+      });
+    }
+
+    function renderTableCards(faceUp, faceDownCount) {
+      const row = document.getElementById('tableCards');
+      row.innerHTML = '';
+      
+      // Render face-up cards
+      faceUp.forEach(card => {
+        const el = document.createElement('div');
+        el.className = `card ${['♥','♦'].includes(card.suit) ? 'red' : ''} ${selectedCards.includes(card.id) ? 'selected' : ''}`;
+        el.innerHTML = `<div>${getLabel(card.value)}</div><div>${card.suit}</div>`;
+        el.onclick = () => toggleSelect(card.id, 'faceUp');
+        row.appendChild(el);
+      });
+
+      // Render remaining blind face-down cards
+      for (let i = 0; i < faceDownCount; i++) {
+        const el = document.createElement('div');
+        el.className = 'card face-down';
+        el.onclick = () => {
+          if (myHand.length === 0 && faceUp.length === 0 && myFaceDown[i]) {
+            socket.emit('playCards', { cardIds: [myFaceDown[i].id], source: 'faceDown' });
+          }
+        };
+        row.appendChild(el);
+      }
+    }
+
+    function toggleSelect(id, source) {
+      activeSource = source;
+      if (selectedCards.includes(id)) {
+        selectedCards = selectedCards.filter(c => c !== id);
+      } else {
+        selectedCards.push(id);
+      }
+      renderHand();
+    }
+
+    function playSelected() {
+      if (selectedCards.length === 0) return;
+      socket.emit('playCards', { cardIds: selectedCards, source: activeSource });
+      selectedCards = [];
+    }
+
+    function pickUp() {
+      socket.emit('pickUpPile');
+    }
+  </script>
+</body>
+</html>
